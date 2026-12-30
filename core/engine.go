@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -106,6 +108,21 @@ func (e *Engine) Traffic() (servers map[string]int64, direct int64) {
 		servers[id] = total(tag)
 	}
 	return servers, total(tagDirect)
+}
+
+// Flow — сколько байт скачано и отправлено с запуска, через серверы и напрямую вместе.
+func (e *Engine) Flow() (down, up int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, tag := range append(slices.Collect(maps.Values(e.servers)), tagDirect) {
+		if counter := e.instance.Stats.GetCounter("outbound>>>" + tag + ">>>traffic>>>downlink"); counter != nil {
+			down += counter.Value()
+		}
+		if counter := e.instance.Stats.GetCounter("outbound>>>" + tag + ">>>traffic>>>uplink"); counter != nil {
+			up += counter.Value()
+		}
+	}
+	return down, up
 }
 
 // Use направляет трафик на сервер. Соединения прежнего сервера обрываются.

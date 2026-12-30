@@ -129,12 +129,16 @@ type traffic struct {
 	Servers map[string]int64 `json:"servers"`
 	Direct  int64            `json:"direct"`
 	Ads     int64            `json:"ads"`
+	Down    int64            `json:"down"`
+	Up      int64            `json:"up"`
 }
 
-// Traffic — счётчики с запуска в JSON: байты по id серверов, напрямую и сколько раз заблокирована реклама.
+// Traffic — счётчики с запуска в JSON: байты по id серверов, напрямую, сколько раз заблокирована реклама и сколько
+// всего скачано и отправлено.
 func (c *Core) Traffic() string {
 	byIdentity, direct := c.engine.Traffic()
-	t := traffic{map[string]int64{}, direct, c.engine.Blocked()}
+	down, up := c.engine.Flow()
+	t := traffic{map[string]int64{}, direct, c.engine.Blocked(), down, up}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for identity, bytes := range byIdentity {
