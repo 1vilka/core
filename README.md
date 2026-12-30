@@ -1,5 +1,7 @@
 # Razvilka Core
 
+**Русский** | [English](README.en.md)
+
 Ядро VPN-клиента Razvilka, общее для Windows, Linux, macOS и Android. Внутри — [Xray-core](https://github.com/XTLS/Xray-core)
 и движок [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go).
 
