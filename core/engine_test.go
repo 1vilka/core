@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,5 +118,45 @@ func TestSwitchingServers(t *testing.T) {
 	}
 	if conn, err := through(e, address); err != nil || get(conn) != nil {
 		t.Error("нет связи через второй сервер", err)
+	}
+}
+
+// Задержка — время одного ответа по готовому соединению, а не вместе с рукопожатием.
+func TestMeasureSkipsHandshake(t *testing.T) {
+	const handshake = 300 * time.Millisecond
+	var connections, requests atomic.Int32
+	broken := false
+	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if n := requests.Add(1); broken && n%2 == 0 {
+			w.WriteHeader(500)
+			return
+		} else if n%2 == 1 {
+			time.Sleep(handshake)
+		}
+		w.WriteHeader(204)
+	}))
+	site.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	site.Start()
+	defer site.Close()
+	raw, _ := server(t, "raw")
+	e, err := Start(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	if delay, err := e.Measure(t.Context(), raw, site.URL); err != nil || delay >= handshake {
+		t.Error("в задержку попало рукопожатие:", delay, err)
+	}
+	if n := connections.Load(); n != 1 {
+		t.Error("соединений:", n)
+	}
+	broken = true
+	if delay, err := e.Measure(t.Context(), raw, site.URL); err != nil || delay < handshake {
+		t.Error("сервер ответил, но счёлся мёртвым:", delay, err)
 	}
 }

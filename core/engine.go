@@ -217,12 +217,28 @@ func (e *Engine) SetRules(o Options) error {
 }
 
 // Measure делает настоящий запрос через сервер: порт может быть открыт, а VPN не работать.
+// Первый запрос тратит время на рукопожатия с сервером и сайтом, поэтому задержку показывает второй, по готовому
+// соединению: это один путь туда и обратно, как в замерах скорости.
 func (e *Engine) Measure(ctx context.Context, server link.Link, url string) (time.Duration, error) {
 	client, err := e.Client(server)
 	if err != nil {
 		return 0, err
 	}
 	defer client.CloseIdleConnections()
+	first, err := ask(ctx, client, url)
+	if err != nil {
+		return 0, err
+	}
+	// Сервер уже ответил, так что неудача второго запроса ничего не меняет, и долго его не ждём
+	ctx, cancel := context.WithTimeout(ctx, max(first, time.Second))
+	defer cancel()
+	if second, err := ask(ctx, client, url); err == nil {
+		return min(first, second), nil
+	}
+	return first, nil
+}
+
+func ask(ctx context.Context, client *http.Client, url string) (time.Duration, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, err
