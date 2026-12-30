@@ -18,38 +18,59 @@ type Link struct {
 
 // Parse возвращает nil, если ссылка не vless, испорчена или использует то, чего приложение не умеет.
 func Parse(uri string) *Link {
-	const scheme = "vless://"
+	parts, ok := Split(uri, "vless")
+	if !ok || parts.User == "" {
+		return nil
+	}
+	port, err := strconv.ParseUint(parts.Port, 10, 16)
+	if err != nil || port == 0 {
+		return nil
+	}
+	link := &Link{UUID: parts.User, Host: parts.Host, Port: int(port), Name: parts.Name, Params: parts.Params}
+	if !link.Supported() {
+		return nil
+	}
+	return link
+}
+
+// Parts — ссылка вида схема://кто@сервер:порт?параметры#название. Port — как написан: бывает пустой или списком.
+type Parts struct {
+	User, Host, Port, Name string
+	Params                 map[string]string
+}
+
+// Split делит ссылку на части. false — схема другая или нет адреса сервера.
+func Split(uri, scheme string) (Parts, bool) {
+	scheme += "://"
 	uri = strings.TrimSpace(uri)
 	if len(uri) < len(scheme) || !strings.EqualFold(uri[:len(scheme)], scheme) {
-		return nil
+		return Parts{}, false
 	}
 	main, name, _ := strings.Cut(uri[len(scheme):], "#")
 	authority, query, _ := strings.Cut(main, "?")
 	authority = strings.TrimRight(authority, "/")
 
 	at := strings.LastIndex(authority, "@")
-	colon := strings.LastIndex(authority, ":")
-	if at <= 0 || colon <= at+1 {
-		return nil
+	host, port := authority[at+1:], ""
+	if colon := strings.LastIndex(host, ":"); colon > strings.LastIndex(host, "]") {
+		host, port = host[:colon], host[colon+1:]
 	}
-	host := strings.TrimSuffix(strings.TrimPrefix(authority[at+1:colon], "["), "]")
-	port, err := strconv.ParseUint(authority[colon+1:], 10, 16)
-	if err != nil || port == 0 || host == "" {
-		return nil
+	if host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"); host == "" {
+		return Parts{}, false
 	}
-
 	params := map[string]string{}
 	for _, pair := range strings.Split(query, "&") {
 		if key, value, ok := strings.Cut(pair, "="); ok && value != "" {
-			params[decode(key)] = decode(value)
+			params[Decode(key)] = Decode(value)
 		}
 	}
-	link := &Link{UUID: decode(authority[:at]), Host: host, Port: int(port), Name: decode(name), Params: params}
-	if !slices.Contains([]string{"raw", "ws", "xhttp", "grpc", "httpupgrade"}, link.Network()) ||
-		!slices.Contains([]string{"none", "tls", "reality"}, link.Security()) {
-		return nil
-	}
-	return link
+	return Parts{User: Decode(authority[:max(at, 0)]), Host: host, Port: port, Name: Decode(name), Params: params}, true
+}
+
+// Supported — умеет ли приложение такой транспорт и такую защиту.
+func (l *Link) Supported() bool {
+	return slices.Contains([]string{"raw", "ws", "xhttp", "grpc", "httpupgrade"}, l.Network()) &&
+		slices.Contains([]string{"none", "tls", "reality"}, l.Security())
 }
 
 func (l *Link) Title() string   { return l.Name }
@@ -90,8 +111,8 @@ func (l *Link) Identity() string {
 	return l.UUID + "@" + l.Host + ":" + strconv.Itoa(l.Port) + "?" + stable.Encode()
 }
 
-// «+» в ссылках — это плюс, а не пробел: PathUnescape его не трогает.
-func decode(value string) string {
+// Decode: «+» в ссылках — это плюс, а не пробел, PathUnescape его не трогает.
+func Decode(value string) string {
 	if decoded, err := url.PathUnescape(value); err == nil {
 		return decoded
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/1vilka/core/amnezia"
+	"github.com/1vilka/core/proxy"
 	"github.com/1vilka/core/vless"
 )
 
@@ -19,12 +20,12 @@ var errDamaged = errors.New("Ссылка повреждена или скопи
 type Own struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	Details string `json:"details"`
+	Details string `json:"details"` // протокол
 	URI     string `json:"uri"`
 	Link    Link   `json:"-"`
 }
 
-// ParseOwn разбирает вставленное: ссылки vless:// по одной в строке, ключи vpn:// и файлы .conf из Amnezia целиком.
+// ParseOwn разбирает вставленное: ссылки по одной в строке, ключи vpn:// и файлы .conf из Amnezia целиком.
 // Текст ошибки можно показать человеку.
 func ParseOwn(text string) ([]Own, error) {
 	var found []Own
@@ -51,19 +52,26 @@ func parseOwn(text string) (Own, error) {
 		if err != nil {
 			return Own{}, err
 		}
-		details := "AmneziaWG, свой сервер"
+		details := "AmneziaWG"
 		if config.Plain() {
-			details = "WireGuard, свой сервер"
+			details = "WireGuard"
 		}
 		return Own{Link: config, Details: details, URI: config.String()}, nil
 	}
+	if proxy.Looks(text) {
+		parsed, err := proxy.Parse(text)
+		if err != nil {
+			return Own{}, err
+		}
+		return Own{Link: parsed, Details: parsed.Kind(), URI: text}, nil
+	}
 	if parsed := vless.Parse(text); parsed != nil {
-		return Own{Link: parsed, Details: "Своя ссылка", URI: text}, nil
+		return Own{Link: parsed, Details: "VLESS", URI: text}, nil
 	}
 	if strings.HasPrefix(strings.ToLower(text), "vless://") {
 		return Own{}, errDamaged
 	}
-	return Own{}, errors.New("Подходят ссылки vless://, ключи vpn:// и файлы .conf из Amnezia")
+	return Own{}, errors.New("Подходят ссылки VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC и AnyTLS, ключи vpn:// и файлы .conf из Amnezia")
 }
 
 // split делит вставленное на подключения. Файл .conf занимает много строк, ссылка — одну.
@@ -81,7 +89,7 @@ func split(text string) []string {
 		lower := strings.ToLower(line)
 		switch {
 		case line == "":
-		case strings.HasPrefix(lower, "vless://") || strings.HasPrefix(lower, "vpn://"):
+		case strings.HasPrefix(lower, "vless://") || strings.HasPrefix(lower, "vpn://") || proxy.Looks(line):
 			flush()
 			parts = append(parts, line)
 		case lower == "[interface]":

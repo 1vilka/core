@@ -1,8 +1,9 @@
-// Package link — подключение к серверу, каким бы протоколом оно ни было: ссылка vless:// или конфигурация Amnezia.
+// Package link — подключение к серверу, каким бы протоколом оно ни было: ссылка или конфигурация Amnezia.
 package link
 
 import (
 	"github.com/1vilka/core/amnezia"
+	"github.com/1vilka/core/proxy"
 	"github.com/1vilka/core/vless"
 )
 
@@ -17,6 +18,12 @@ func Parse(uri string) Link {
 	if amnezia.Looks(uri) {
 		if config, err := amnezia.Parse(uri); err == nil {
 			return config
+		}
+		return nil
+	}
+	if proxy.Looks(uri) {
+		if parsed, err := proxy.Parse(uri); err == nil {
+			return parsed
 		}
 		return nil
 	}

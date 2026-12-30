@@ -12,13 +12,9 @@ import (
 	awg "github.com/amnezia-vpn/amneziawg-go/device"
 	awgtun "github.com/amnezia-vpn/amneziawg-go/tun"
 	"github.com/xtls/xray-core/app/stats"
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/common/signal"
-	"github.com/xtls/xray-core/common/task"
 	xray "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet"
@@ -193,74 +189,19 @@ func (a *amneziaOut) rebind(live *amneziaDevice, fresh bool) {
 	}
 }
 
-// Адреса серверов общие для всех ядер: туннель не может узнать адрес сервера через сам этот сервер, поэтому берёт
-// найденный до включения.
-var (
-	knownMu    sync.Mutex
-	knownHosts = map[string]knownHost{}
-)
-
-type knownHost struct {
-	address netip.Addr
-	at      time.Time
-}
-
 func (a *amneziaOut) resolve(fresh bool) (netip.AddrPort, error) {
-	host, port := a.config.Host, uint16(a.config.Port)
-	if address, err := netip.ParseAddr(host); err == nil {
-		return netip.AddrPortFrom(address, port), nil
-	}
-	knownMu.Lock()
-	known, ok := knownHosts[host]
-	knownMu.Unlock()
-	if ok && !fresh && time.Since(known.at) < time.Hour {
-		return netip.AddrPortFrom(known.address, port), nil
-	}
-	ctx, cancel := context.WithTimeout(a.ctx, 3*time.Second)
-	defer cancel()
-	found, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
-	if len(found) == 0 && ctx.Err() == nil {
-		found, err = net.DefaultResolver.LookupNetIP(ctx, "ip6", host)
-	}
-	if len(found) == 0 {
-		if ok {
-			return netip.AddrPortFrom(known.address, port), nil
-		}
-		return netip.AddrPort{}, err
-	}
-	address := found[0].Unmap()
-	knownMu.Lock()
-	knownHosts[host] = knownHost{address, time.Now()}
-	knownMu.Unlock()
-	return netip.AddrPortFrom(address, port), nil
+	return resolve(a.ctx, a.config.Host, a.config.Port, fresh)
 }
 
 func (a *amneziaOut) Dispatch(ctx context.Context, link *buf.Link) {
-	reader, writer := link.Reader, link.Writer
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(a.ctx, cancel)
-	defer stop()
-	if err := a.process(ctx, link); err != nil {
-		common.Interrupt(writer)
-	} else {
-		common.Close(writer)
-	}
-	common.Interrupt(reader)
+	dispatch(ctx, a.ctx, link, a.process)
 }
 
 func (a *amneziaOut) process(ctx context.Context, link *buf.Link) error {
-	outbounds := session.OutboundsFromContext(ctx)
-	if len(outbounds) == 0 {
-		return errors.New("неизвестно, куда соединяться")
+	target, link, err := destination(ctx, "amnezia", link)
+	if err != nil {
+		return err
 	}
-	ob := outbounds[len(outbounds)-1]
-	if !ob.Target.IsValid() {
-		return errors.New("неизвестно, куда соединяться")
-	}
-	ob.Name, ob.CanSpliceCopy = "amnezia", 3
-	target := ob.Target
-
 	live, err := a.acquire()
 	if err != nil {
 		return err
@@ -273,39 +214,15 @@ func (a *amneziaOut) process(ctx context.Context, link *buf.Link) error {
 		return err
 	}
 	defer conn.Close()
-
-	in, out := link.Reader, link.Writer
-	var reader buf.Reader
-	var writer buf.Writer
-	if target.Network == xnet.Network_UDP {
-		// Программа обращалась к IP, а мы — к имени, которое узнали из пакета: в ответах ей нужен прежний адрес
-		if original := ob.OriginalTarget.Address; original != nil && original != target.Address {
-			in = &buf.EndpointOverrideReader{Reader: in, Dest: target.Address, OriginalDest: original}
-			out = &buf.EndpointOverrideWriter{Writer: out, Dest: target.Address, OriginalDest: original}
-		}
-		packets, ok := conn.(*xnet.PacketConnWrapper)
-		if !ok {
-			return errors.New("неожиданное соединение UDP")
-		}
-		client := &wireguard.UDPConnClient{PacketConn: packets.PacketConn, Dest: packets.RemoteAddr().(*net.UDPAddr)}
-		reader, writer = client, client
-	} else {
-		reader, writer = buf.NewReader(conn), buf.NewWriter(conn)
+	if target.Network != xnet.Network_UDP {
+		return relay(ctx, a.instance, link, buf.NewReader(conn), buf.NewWriter(conn))
 	}
-
-	timeouts := a.instance.Policy.ForLevel(0).Timeouts
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	timer := signal.CancelAfterInactivity(ctx, cancel, timeouts.ConnectionIdle)
-	upload := func() error {
-		defer timer.SetTimeout(timeouts.DownlinkOnly)
-		return buf.Copy(in, writer, buf.UpdateActivity(timer))
+	packets, ok := conn.(*xnet.PacketConnWrapper)
+	if !ok {
+		return errors.New("неожиданное соединение UDP")
 	}
-	download := func() error {
-		defer timer.SetTimeout(timeouts.UplinkOnly)
-		return buf.Copy(reader, out, buf.UpdateActivity(timer))
-	}
-	return task.Run(ctx, upload, task.OnSuccess(download, task.Close(out)))
+	client := &wireguard.UDPConnClient{PacketConn: packets.PacketConn, Dest: packets.RemoteAddr().(*net.UDPAddr)}
+	return relay(ctx, a.instance, link, client, client)
 }
 
 func (a *amneziaOut) Tag() string  { return a.tag }

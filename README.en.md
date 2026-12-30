@@ -2,11 +2,11 @@
 
 [Русский](README.md) | **English**
 
-The core of the Razvilka VPN client, shared by Windows, Linux, macOS and Android. Built on [Xray-core](https://github.com/XTLS/Xray-core)
-and the [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) engine.
+The core of the Razvilka VPN client, shared by Windows, Linux, macOS and Android. Built on [Xray-core](https://github.com/XTLS/Xray-core),
+the [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) engine, and TUIC and AnyTLS from [sing-quic](https://github.com/SagerNet/sing-quic) and [sing-anytls](https://github.com/anytls/sing-anytls).
 
-- **Connections:** VLESS (raw, ws, xhttp, grpc, httpupgrade; no encryption, TLS, Reality), AmneziaWG up to 2.0, and WireGuard.
-  Accepts `vless://` links, `vpn://` keys from the Amnezia app and `.conf` files.
+- **Connections:** VLESS (raw, ws, xhttp, grpc, httpupgrade; no encryption, TLS, Reality), VMess, Trojan, Shadowsocks (including 2022),
+  Hysteria2 (salamander obfuscation, port hopping), TUIC v5, AnyTLS, AmneziaWG up to 2.0, and WireGuard. Accepts links, `vpn://` keys from the Amnezia app and `.conf` files.
 - **Different traffic through different servers:** a site, an app, the remaining TCP and the remaining UDP can each use their own server.
 - **Changes on the fly:** the server and the rules change without stopping the tunnel, so no traffic leaks.
 - **Fallback:** a server used in a rule can be temporarily replaced by the main one without touching the rules.
@@ -17,7 +17,7 @@ and the [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) engine.
 | Package | What it does |
 |---|---|
 | `core` | starting the core, rules, switching servers, counters |
-| `link`, `vless`, `amnezia` | parsing connections |
+| `link`, `vless`, `proxy`, `amnezia` | parsing connections |
 | `mobile` | the Android layer that `gomobile` turns into `core.aar` |
 | `tools/geo` | extracts only the needed parts of the Xray lists |
 | `tools/android` | builds `core.aar` and the lists into `dist/` |
@@ -43,4 +43,4 @@ iOS has not been tested yet.
 
 ## License
 
-[GPL-3.0](LICENSE). Xray-core is distributed under MPL-2.0, amneziawg-go under MIT.
+[GPL-3.0](LICENSE). Xray-core is distributed under MPL-2.0, amneziawg-go under MIT, sing-quic and sing-anytls under GPL-3.0.

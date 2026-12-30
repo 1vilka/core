@@ -3,10 +3,10 @@
 **Русский** | [English](README.en.md)
 
 Ядро VPN-клиента Razvilka, общее для Windows, Linux, macOS и Android. Внутри — [Xray-core](https://github.com/XTLS/Xray-core)
-и движок [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go).
+движок [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go), TUIC и AnyTLS из [sing-quic](https://github.com/SagerNet/sing-quic) и [sing-anytls](https://github.com/anytls/sing-anytls).
 
-- **Подключения:** VLESS (raw, ws, xhttp, grpc, httpupgrade; без шифрования, TLS, Reality), AmneziaWG до версии 2.0 и WireGuard.
-  Принимает ссылки `vless://`, ключи `vpn://` из приложения Amnezia и файлы `.conf`.
+- **Подключения:** VLESS (raw, ws, xhttp, grpc, httpupgrade; без шифрования, TLS, Reality), VMess, Trojan, Shadowsocks (и 2022),
+  Hysteria2 (маскировка salamander, смена портов), TUIC v5, AnyTLS, AmneziaWG до версии 2.0 и WireGuard. Принимает ссылки, ключи `vpn://` из приложения Amnezia и файлы `.conf`.
 - **Разный трафик через разные серверы:** сайт, программа, остальной TCP и остальной UDP могут идти каждый через свой сервер.
 - **Смена на ходу:** сервер и правила меняются без остановки туннеля, поэтому трафик не утекает.
 - **Запасной путь:** сервер из правила можно временно заменить основным, не трогая сами правила.
@@ -17,7 +17,7 @@
 | Пакет | Что делает |
 |---|---|
 | `core` | запуск ядра, правила, смена сервера, счётчики |
-| `link`, `vless`, `amnezia` | разбор подключений |
+| `link`, `vless`, `proxy`, `amnezia` | разбор подключений |
 | `mobile` | прослойка для Android, из неё `gomobile` делает `core.aar` |
 | `tools/geo` | вырезает из списков Xray только нужные |
 | `tools/android` | собирает `core.aar` и списки в `dist/` |
@@ -43,4 +43,4 @@ iOS пока не проверялась.
 
 ## Лицензия
 
-[GPL-3.0](LICENSE). Xray-core распространяется по MPL-2.0, amneziawg-go — по MIT.
+[GPL-3.0](LICENSE). Xray-core распространяется по MPL-2.0, amneziawg-go — по MIT, sing-quic и sing-anytls — по GPL-3.0.

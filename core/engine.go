@@ -20,10 +20,12 @@ import (
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
+	"github.com/xtls/xray-core/proxy/trojan"
 	vlessout "github.com/xtls/xray-core/proxy/vless/outbound"
 
 	"github.com/1vilka/core/amnezia"
 	"github.com/1vilka/core/link"
+	"github.com/1vilka/core/proxy"
 	"github.com/1vilka/core/vless"
 )
 
@@ -175,12 +177,12 @@ func (e *Engine) addRoutes(o Options) error {
 	return nil
 }
 
-// Rebind — сеть компьютера сменилась: подключениям Amnezia нужны новые сокеты.
+// Rebind — сеть компьютера сменилась: подключениям, которые держит сама программа, нужны новые сокеты.
 func (e *Engine) Rebind() {
 	e.mu.Lock()
-	var outs []*amneziaOut
+	var outs []interface{ Rebind() }
 	for _, tag := range e.servers {
-		if out, ok := e.instance.Outbound.GetHandler(tag).(*amneziaOut); ok {
+		if out, ok := e.instance.Outbound.GetHandler(tag).(interface{ Rebind() }); ok {
 			outs = append(outs, out)
 		}
 	}
@@ -287,16 +289,29 @@ func (e *Engine) Dialer(server link.Link) (func(ctx context.Context, network, ad
 }
 
 // buildOutbound собирает выход к серверу. Разбор JSON в Xray не пропускает VLESS без шифрования на публичный адрес,
-// хотя само ядро с ним работает, а такие серверы (обычно ws) встречаются. Поэтому собираем с локальным адресом
+// и Trojan без TLS тоже, хотя само ядро с ними работает, а такие серверы (обычно ws) встречаются. Поэтому собираем с локальным адресом
 // и подставляем настоящий.
-func buildOutbound(tag string, link *vless.Link) (*xray.OutboundHandlerConfig, error) {
-	plain := link.Security() == "none" && link.Or("encryption", "none") == "none"
-	local := *link
-	if plain {
-		local.Host = "127.0.0.1"
+func buildOutbound(tag string, server link.Link) (*xray.OutboundHandlerConfig, error) {
+	var data []byte
+	plain, host := false, server.Address()
+	switch server := server.(type) {
+	case *vless.Link:
+		local := *server
+		if plain = server.Security() == "none" && server.Or("encryption", "none") == "none"; plain {
+			local.Host = "127.0.0.1"
+		}
+		data = outboundConfig(tag, &local)
+	case *proxy.Link:
+		local := *server
+		if plain = server.Security() == "none" && server.Protocol == proxy.Trojan; plain {
+			local.Host = "127.0.0.1"
+		}
+		data = proxyConfig(tag, &local)
+	default:
+		return nil, fmt.Errorf("неизвестное подключение: %T", server)
 	}
 	var detour conf.OutboundDetourConfig
-	if err := json.Unmarshal(outboundConfig(tag, &local), &detour); err != nil {
+	if err := json.Unmarshal(data, &detour); err != nil {
 		return nil, err
 	}
 	config, err := detour.Build()
@@ -307,12 +322,17 @@ func buildOutbound(tag string, link *vless.Link) (*xray.OutboundHandlerConfig, e
 	if err != nil {
 		return nil, err
 	}
-	proxy, ok := settings.(*vlessout.Config)
-	if !ok {
+	address := xnet.NewIPOrDomain(xnet.ParseAddress(host))
+	switch settings := settings.(type) {
+	case *vlessout.Config:
+		settings.Vnext.Address = address
+		config.ProxySettings = xserial.ToTypedMessage(settings)
+	case *trojan.ClientConfig:
+		settings.Server.Address = address
+		config.ProxySettings = xserial.ToTypedMessage(settings)
+	default:
 		return nil, fmt.Errorf("неожиданные настройки выхода: %T", settings)
 	}
-	proxy.Vnext.Address = xnet.NewIPOrDomain(xnet.ParseAddress(link.Host))
-	config.ProxySettings = xserial.ToTypedMessage(proxy)
 	return config, nil
 }
 
@@ -325,26 +345,41 @@ func (e *Engine) handler(server link.Link) (outbound.Handler, error) {
 	}
 	e.next++
 	tag := fmt.Sprintf("server-%d", e.next)
-	switch server := server.(type) {
-	case *vless.Link:
-		config, err := buildOutbound(tag, server)
-		if err != nil {
-			return nil, err
+	own, err := e.ownOut(tag, server)
+	if err != nil {
+		return nil, err
+	}
+	if own != nil {
+		err = e.instance.Outbound.AddHandler(e.instance.Ctx, own)
+	} else {
+		var config *xray.OutboundHandlerConfig
+		if config, err = buildOutbound(tag, server); err == nil {
+			err = xray.AddOutboundHandler(e.instance, config)
 		}
-		if err := xray.AddOutboundHandler(e.instance, config); err != nil {
-			return nil, err
-		}
-	case *amnezia.Config:
-		out, err := newAmneziaOut(e.instance, tag, server, e.linger)
-		if err != nil {
-			return nil, err
-		}
-		if err := e.instance.Outbound.AddHandler(e.instance.Ctx, out); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("неизвестное подключение: %T", server)
+	}
+	if err != nil {
+		return nil, err
 	}
 	e.servers[id] = tag
 	return e.instance.Outbound.GetHandler(tag), nil
+}
+
+// ownOut — выход для протоколов, которых в Xray нет. nil — протокол есть в Xray.
+func (e *Engine) ownOut(tag string, server link.Link) (outbound.Handler, error) {
+	switch server := server.(type) {
+	case *amnezia.Config:
+		return noNil(newAmneziaOut(e.instance, tag, server, e.linger))
+	case *proxy.Link:
+		if server.Protocol == proxy.TUIC || server.Protocol == proxy.AnyTLS {
+			return noNil(newSingOut(e.instance, tag, server, e.linger))
+		}
+	}
+	return nil, nil
+}
+
+func noNil[T outbound.Handler](out T, err error) (outbound.Handler, error) {
+	if err != nil {
+		return nil, err // не out: nil внутри интерфейса уже не nil
+	}
+	return out, nil
 }

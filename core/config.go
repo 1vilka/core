@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/1vilka/core/proxy"
 	"github.com/1vilka/core/vless"
 )
 
@@ -133,6 +134,45 @@ func baseConfig(o Options) []byte {
 func outboundConfig(tag string, l *vless.Link) []byte {
 	settings := object{"address": l.Host, "port": l.Port, "id": l.UUID, "encryption": l.Or("encryption", "none")}
 	copyParam(settings, "flow", l, "flow")
+	return marshal(object{"tag": tag, "protocol": "vless", "settings": settings, "streamSettings": streamSettings(l)})
+}
+
+// proxyConfig — то же для протоколов, которые есть в Xray кроме VLESS.
+func proxyConfig(tag string, l *proxy.Link) []byte {
+	settings := object{"address": l.Host, "port": l.Port}
+	stream := streamSettings(&l.Link)
+	protocol := l.Protocol
+	switch protocol {
+	case proxy.VMess:
+		settings["id"], settings["security"] = l.UUID, "auto"
+		if l.Method == "aes-128-gcm" || l.Method == "chacha20-poly1305" {
+			settings["security"] = l.Method
+		}
+	case proxy.Trojan:
+		settings["password"] = l.Password
+	case proxy.Shadowsocks:
+		settings["method"], settings["password"] = l.Method, l.Password
+	case proxy.Hysteria2:
+		protocol, settings["version"] = "hysteria", 2
+		stream["network"], stream["hysteriaSettings"] = "hysteria", object{"version": 2, "auth": l.Password}
+		tls := stream["tlsSettings"].(object)
+		tls["alpn"] = []string{"h3"}
+		delete(tls, "fingerprint") // у QUIC своя маскировка под Chrome
+		masks := []object{}
+		if password := l.Params["obfs-password"]; l.Params["obfs"] != "" {
+			masks = append(masks, object{"type": "salamander", "settings": object{"password": password}})
+		}
+		if l.Ports != "" { // открывает сокеты сам, поэтому всегда последний
+			masks = append(masks, object{"type": "udphop", "settings": object{"mode": "intervalRemote", "remotePorts": l.Ports}})
+		}
+		// Без ответа подключение бросаем быстрее, чем обычно: после смены сети оно уже мёртвое
+		stream["finalmask"] = object{"udp": masks, "quicParams": object{"maxIdleTimeout": 15}}
+	}
+	return marshal(object{"tag": tag, "protocol": protocol, "settings": settings, "streamSettings": stream})
+}
+
+// streamSettings — транспорт и TLS: они у всех протоколов описаны одинаково.
+func streamSettings(l *vless.Link) object {
 	stream := object{"network": l.Network(), "security": l.Security()}
 
 	switch l.Network() {
@@ -170,6 +210,9 @@ func outboundConfig(tag string, l *vless.Link) []byte {
 		if alpn := l.Params["alpn"]; alpn != "" {
 			tls["alpn"] = splitList(alpn)
 		}
+		copyParam(tls, "pinnedPeerCertSha256", l, "pcs")
+		copyParam(tls, "verifyPeerCertByName", l, "vcn")
+		copyParam(tls, "echConfigList", l, "ech")
 		stream["tlsSettings"] = tls
 	case "reality":
 		reality := object{
@@ -179,7 +222,7 @@ func outboundConfig(tag string, l *vless.Link) []byte {
 		copyParam(reality, "mldsa65Verify", l, "pqv")
 		stream["realitySettings"] = reality
 	}
-	return marshal(object{"tag": tag, "protocol": "vless", "settings": settings, "streamSettings": stream})
+	return stream
 }
 
 func copyParam(to object, key string, l *vless.Link, param string) {
